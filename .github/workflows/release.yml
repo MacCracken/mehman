@@ -42,8 +42,11 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run. In `curl … | sh` a failed download is an empty script, which
+          # succeeds, and the job stops later at a missing `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
@@ -54,7 +57,7 @@ jobs:
         # ⛔ A `cyrius lib sync --full` used to run before this, justified as
         # "required since the toolchain stopped auto-vendoring stdlib on bare
         # `cyrius deps`". That is no longer true, and keeping it was actively
-        # harmful: `--full` copies the ENTIRE pinned snapshot (102 modules) so CI
+        # harmful: `--full` copies the ENTIRE pinned snapshot (every stdlib module) so CI
         # compiled against modules the manifest never asked for. A real consumer
         # resolving mehman gets only the declared set (+ each active dep's sidecar
         # leaves) — so CI could stay green on a dependency gap that broke everyone

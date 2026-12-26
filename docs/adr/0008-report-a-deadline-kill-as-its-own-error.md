@@ -39,7 +39,8 @@ this path against real guests in 200 ms, where a 30 s deadline would keep it out
   in `docs/api.md`.
 - **Negative** — a known limit, in kavach: `confine_last_timed_out` is only written at the end of a capture. A `fork`
   failure on the run straight after a timed-out run returns early, so that run reads the stale flag and reports
-  `GUEST_TIMED_OUT`. mehman cannot tell the two apart, and the case needs `fork` itself to fail.
+  `GUEST_TIMED_OUT`. mehman cannot tell the two apart, and the case needs `fork` itself to fail. (Gone since kavach
+  3.14.8, which v1.1.2 took: each run's result reads its own capture's flag.)
 - **Neutral** — callers still cannot choose a deadline. A public timeout is its own decision.
 
 ## Alternatives considered

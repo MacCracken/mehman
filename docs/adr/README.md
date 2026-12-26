@@ -28,3 +28,4 @@ Decisions about mehman — what we chose, the context, and the consequences we a
 - [0007 — Make the sandbox-off build real rather than claimed](0007-make-the-sandbox-off-build-real.md) — *Accepted, 2026-08-18 (makes 0003's claimed configuration executable)*
 - [0008 — Report a deadline kill as its own error](0008-report-a-deadline-kill-as-its-own-error.md) — *Accepted, 2026-11-06 (`GUEST_TIMED_OUT` replaces a misleading `OK`)*
 - [0009 — Confine live guests, and survive their exit](0009-confine-live-guests-and-survive-their-exit.md) — *Accepted, 2026-11-08 (corrects 0006's unconfined spawn and its SIGPIPE follow-on)*
+- [0010 — Let a host refuse to wait for a live guest](0010-let-a-host-refuse-to-wait-for-a-live-guest.md) — *Accepted, 2026-12-24 (closes 0006's non-blocking follow-on and the stall 0009 recorded)*

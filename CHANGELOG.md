@@ -4,6 +4,97 @@ Format: [Keep a Changelog](https://keepachangelog.com/en/1.1.0/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-24
+
+### Changed — toolchain `6.7.18` → `6.7.24`, kavach `3.14.9` → `3.14.10`, sigil `3.13.15` → `3.14.9`
+
+kavach 3.14.10 pins cyrius 6.7.24 too. sigil comes from the 6.7.24 stdlib snapshot; kavach declares sigil 3.14.10, which
+differs from it in Windows code only. `lib/` goes from 77 modules to 72 (`lib/unicode/` is gone, `alloc_scope` and `cpuid`
+are new), and from 20 to 21 sandbox-off.
+
+- **A second guest survives an allocator reset.** kavach kept tables on the caller's heap. At v1.1.2, running a guest,
+  calling `alloc_reset()`, allocating over that memory and running another guest crashed the host (139). kavach 3.14.10
+  keeps them in static storage, and the second guest runs.
+- **The smoke binary shrinks from 3,502,504 to 2,145,488 bytes**, with no `CYRIUS_DCE`, while static data grows from
+  663,424 to 1,512,032 bytes, which the build warns about.
+- **The three benchmarks are faster**, on code that did not change (fastest of eight alternating runs against v1.1.2 as
+  released): the 4 KiB capture blit takes 11.79 µs for 14.46, a key event 8.5 ns for 16.5, a resize 16.0 ns for 26.3.
+
+### Added — `guest_set_nonblocking`, so a host need not wait for a guest that stops reading or writing
+
+A live guest decides when it reads and when it writes, and a host waited for it in `guest_send_*` and `guest_read` for as
+long as it liked. The roadmap had this waiting on kavach, and it did not need to. See
+[ADR 0010](docs/adr/0010-let-a-host-refuse-to-wait-for-a-live-guest.md).
+
+- **`guest_set_nonblocking(g)`**, after `guest_start`, holds for that guest's life. A send to a guest whose stdin is full
+  returns the new `MehmanError.GUEST_BUSY` (8, appended, so no value moves) with nothing delivered, and `guest_read`
+  returns -11 when there is nothing new. The end of a guest's output still reads 0.
+- **It sets both ends or neither.** Where a pipe refuses, the call returns `EXEC_FAILED` and leaves the guest as it was.
+- **Opt-in.** A guest that is never given the call behaves as it did.
+- **It has nothing to do on agnos.** kavach starts no live guest there, so `guest_start` fails and this call answers
+  `EXEC_FAILED`, as for any guest that is not started. The roadmap has it.
+- Measured with a guest running `/bin/sleep 3`, which took 21,840 key events in each case:
+
+| | the next send | longest send |
+|---|---|---|
+| v1.1.2 | waits, then `EXEC_FAILED` | 2,904 ms |
+| 1.2.0, without the call | waits, then `EXEC_FAILED` | 2,920 ms |
+| 1.2.0, with it | `GUEST_BUSY` | 1.5 ms |
+
+### Fixed — a live guest that exits no longer kills an aarch64 host
+
+v1.1.2 said a guest that exits on its own no longer kills the host. That held on x86-64 only. The aarch64 arm wrote
+`rt_sigtimedwait` as a raw 137, which the compiler reads as x86-64's number and turned into `statfs`, with a warning. The
+SIGPIPE stayed pending and killed the host with status 141 as soon as the signal mask came back. aarch64 now takes it
+through a signalfd, and where no descriptor is left for one, SIGPIPE stays blocked on that thread. Run under
+`qemu-aarch64`: 141 at v1.1.2, `EXEC_FAILED` and a living host now.
+
+### Fixed — `dist/mehman.cyr` holds mehman
+
+`cyrius distlib` drops local includes, and `[lib] modules` named only `src/main.cyr`, which is includes. So the bundle in
+v1.0.3 to v1.1.2 was 75 lines of comments with no function in it, and a program built against it failed on the first
+mehman name. `[lib] modules` names the five source modules now. The bundle holds all 40 functions and needs
+`[deps.kavach]` beside it; the README shows how. A consumer that lists `src/` modules, as aethersafha does, is unaffected.
+
+### CI
+
+- **A bundle step** checks `dist/` against its sources and builds and runs `programs/bundle_smoke.cyr` on it.
+- **A guest-exit step** runs `programs/guest_exit_smoke.cyr` on x86-64 and, under `qemu-user`, on aarch64. The suite itself
+  cannot run there, because `qemu-user` loads no seccomp filter.
+- **The build-and-test job stops after 20 minutes.** It runs live guests, and one that never answered would have held it for
+  GitHub's six hours.
+- **The toolchain installer is downloaded, then run**, in both workflows. In `curl … | sh` a failed download is an empty
+  script, which succeeds, and the job stopped later at a missing `cyrius`.
+
+### Tests and docs
+
+- **47 new asserts, 188 in all**: the non-blocking guest, a delivered resize, and `guest_abi` and
+  `shim_input_pointer_button`, which no test called.
+- **The self-exiting-guest test waits for the guest to be gone.** It took the end of a guest's output to mean its stdin had
+  closed too. On a loaded machine 16 to 26 % of the sends made at that moment were still taken, at v1.1.2 and now, so the
+  test could fail by chance.
+- **The test programs build for agnos**: they end in `SYS_EXIT`, not a literal 60, which is another call there, and the suite
+  removes its scratch file with `xunlink`. The suite cannot pass there while no guest starts.
+- **`programs/smoke.cyr` said that CI builds it to catch a regression in the bundle.** It never touched the bundle, which is
+  how an empty one went unnoticed. `programs/bundle_smoke.cyr` is that test now.
+- **`docs/benchmarks.md` told a reader to run `cyrius lib sync --full`**, which this repo does not do. `docs/api.md` named
+  kavach 3.7.0 as the requirement. ADR 0007 said a sandbox-off resolve leaves `cyrius.lock` alone; it rewrites it, and a
+  plain `cyrius deps` puts it back.
+
+### Checked — what the kavach move does not change
+
+- **Binary frames over stdout are still blocked.** 256 KiB of random bytes and a 256×256 XRGB gradient return
+  `EXEC_BLOCKED`; a solid colour passes. That waits on a binary path through kavach's gate.
+- **A guest still reads what its uid can.** `policy_basic()` names no filesystem rule. Both are on the roadmap.
+
+Verified on `ubuntu:26.04` from a clean copy of the tree: every step of both workflows but the release's own packaging, with
+the toolchain the new install step fetches. Build, the four smokes, **188 asserts**, `cyrius distlib --check` and the
+sandbox-off build pass. `cyrius deps --verify` (72 of 72), `cyrius deps --locked`, fuzz and the 3 benches pass too, and every
+program and test here builds with `--agnos` and `--aarch64`. Twenty deliberate breaks of the new code each fail the suite or
+the guest-exit smoke, and none of them hangs it; one more, taking `SFD_NONBLOCK` off the aarch64 signalfd, passes both.
+`cyrius distlib` lists 33 names as undefined for `x86_64-windows`: kavach uses every one, and neither project is built for
+Windows.
+
 ## [1.1.2] - 2026-11-08
 
 ### Changed — kavach `3.14.6` → `3.14.9`

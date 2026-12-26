@@ -23,6 +23,7 @@ enum MehmanError {
     GUEST_REAP_FAILED = 5;
     CAPABILITY_DENIED = 6;
     GUEST_TIMED_OUT = 7;   # killed at its deadline, then reaped (v1.1.1, ADR 0008)
+    GUEST_BUSY = 8;        # not reading, so a non-blocking send had no room (v1.2.0, ADR 0010)
 }
 
 fn mehman_err_name(code) {
@@ -34,6 +35,7 @@ fn mehman_err_name(code) {
     if (code == MehmanError.GUEST_REAP_FAILED) { return "guest reap failed"; }
     if (code == MehmanError.CAPABILITY_DENIED) { return "capability denied"; }
     if (code == MehmanError.GUEST_TIMED_OUT) { return "guest timed out"; }
+    if (code == MehmanError.GUEST_BUSY) { return "guest is not reading"; }
     return "unknown error";
 }
 

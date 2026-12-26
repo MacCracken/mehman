@@ -98,6 +98,7 @@ fn guest_run(g): i64 {
 # guest_start(g): launch the guest as a PERSISTENT kavach process with live
 # stdin/stdout, storing the live handle and transitioning to RUNNING. -> OK, or
 # SANDBOX_CREATE_FAILED if the spawn failed, INVALID_SPEC for a null/evicted guest.
+# On agnos the spawn always fails: kavach starts live guests on Linux only.
 #
 # The guest runs under `policy_basic()`, the policy a one-shot guest gets from
 # `config_new()`. ⛔ Do not go back to `persistent_spawn`: it applies no seccomp, no
@@ -121,6 +122,35 @@ fn guest_start(g): i64 {
 # SIGPIPE's bit in a kernel sigset (signal 13, so bit 12).
 const _MEHMAN_SIGPIPE_BIT = 0x1000;
 
+#ifdef CYRIUS_TARGET_LINUX
+# Take the SIGPIPE a failed write left pending on this thread, if it left one, so it
+# is never delivered. `set` is a blocked sigset holding SIGPIPE alone. -> 0, or -1 when
+# the question could not be asked and one may still be pending. Private.
+#
+# ⛔ A raw `syscall(137, …)` is not rt_sigtimedwait on aarch64, though 137 is its number
+# there: the compiler reads a raw number as x86-64's and issued statfs. Through v1.1.2
+# this did that, so the signal stayed pending and killed the host (141) as soon as the
+# mask came back. Only the x86-64 number is spelled raw; elsewhere a signalfd reads it,
+# which the stdlib names. That one needs a descriptor, and rt_sigtimedwait does not,
+# which is why x86-64 keeps it.
+fn _guest_take_sigpipe(set): i64 {
+    #ifdef CYRIUS_ARCH_X86
+    var ts[16];                                     # 16 BYTES: {0 s, 0 ns}
+    store64(&ts, 0);
+    store64(&ts + 8, 0);
+    syscall(128, set, 0, &ts, 8);                   # rt_sigtimedwait
+    #endif
+    #ifndef CYRIUS_ARCH_X86
+    var fd = sys_signalfd(0 - 1, set, SFD_NONBLOCK | SFD_CLOEXEC);
+    if (fd < 0) { return 0 - 1; }
+    var info[128];                                  # one struct signalfd_siginfo
+    sys_read(fd, &info, 128);
+    sys_close(fd);
+    #endif
+    return 0;
+}
+#endif
+
 # Write wire bytes to a live guest's stdin. -> bytes written, or < 0. Private.
 #
 # A guest can exit on its own at any moment, and a write to its closed stdin raises
@@ -142,15 +172,10 @@ fn _guest_write(h, bytes, n): i64 {
     if (sys_sigprocmask(0, &set, &old) == 0) {          # SIG_BLOCK
         var r = persistent_send(h, bytes, n);
         if ((r == (0 - 32)) && ((load64(&old) & _MEHMAN_SIGPIPE_BIT) == 0)) {   # -EPIPE
-            var ts[16];                                 # 16 BYTES: {0 s, 0 ns}
-            store64(&ts, 0);
-            store64(&ts + 8, 0);
-            #ifdef CYRIUS_ARCH_X86
-            syscall(128, &set, 0, &ts, 8);              # rt_sigtimedwait
-            #endif
-            #ifdef CYRIUS_ARCH_AARCH64
-            syscall(137, &set, 0, &ts, 8);              # rt_sigtimedwait
-            #endif
+            # Not taken: leave it blocked on this thread rather than die of it.
+            if (_guest_take_sigpipe(&set) < 0) {
+                store64(&old, load64(&old) | _MEHMAN_SIGPIPE_BIT);
+            }
         }
         sys_sigprocmask(2, &old, 0);                    # SIG_SETMASK
         return r;
@@ -159,9 +184,48 @@ fn _guest_write(h, bytes, n): i64 {
     return persistent_send(h, bytes, n);
 }
 
+# guest_set_nonblocking(g): from here on a guest that stops reading or writing no longer
+# makes a call here wait. A send returns GUEST_BUSY when the guest's stdin has no room,
+# and guest_read returns -EAGAIN (-11) when the guest has written nothing new. For a
+# compositor's frame loop: a guest decides when it reads and when it writes, so by
+# default one that stops doing either holds its host in the call for as long as it likes.
+#
+# Per live guest, after guest_start, for the life of that guest. There is no way back,
+# and a guest that is never given this waits as it always did. -> OK, INVALID_SPEC for
+# a null guest, EXEC_FAILED for one that is not started or has a pipe that refused the
+# flag. After any of these but OK, a send and a read wait or not as they did before the
+# call: it does both ends or neither.
+#
+# Asking the pipe for room before a write is no substitute: a guest can open its own
+# stdin for writing (`cp /dev/zero /proc/self/fd/0`) and fill it in between. The flag is
+# on the host's ends alone, which the guest does not hold. See ADR 0010.
+fn guest_set_nonblocking(g): i64 {
+    if (g == 0) { return MehmanError.INVALID_SPEC; }
+    var h = MehmanGuest_handle(g);
+    if (h == 0) { return MehmanError.EXEC_FAILED; }
+    var in_fd = PersistentGuest_stdin_fd(h);
+    var was = fd_set_nonblocking(in_fd);        # the flags it had, or < 0
+    if (was < 0) { return MehmanError.EXEC_FAILED; }
+    if (fd_set_nonblocking(PersistentGuest_stdout_fd(h)) < 0) {
+        fd_restore_flags(in_fd, was);
+        return MehmanError.EXEC_FAILED;
+    }
+    return MehmanError.OK;
+}
+
+# What guest_send_* return for a write's answer. A wire event is at most 5 bytes and a
+# pipe takes a write that small whole or not at all, so there is no partial send. Private.
+fn _guest_sent(r): i64 {
+    if (r == (0 - 11)) { return MehmanError.GUEST_BUSY; }   # -EAGAIN: no room, non-blocking
+    if (r < 0) { return MehmanError.EXEC_FAILED; }
+    return MehmanError.OK;
+}
+
 # guest_send_input(g, event): translate an input event through the shim (M3) and
 # deliver its wire bytes to the live guest's stdin. -> OK, INVALID_SPEC (null
 # guest / unsupported ABI / bad event), or EXEC_FAILED (guest not started, or gone).
+# While the guest's stdin is full it waits, or returns GUEST_BUSY with nothing delivered
+# once guest_set_nonblocking has been called.
 fn guest_send_input(g, event): i64 {
     if (g == 0) { return MehmanError.INVALID_SPEC; }
     var h = MehmanGuest_handle(g);
@@ -169,8 +233,7 @@ fn guest_send_input(g, event): i64 {
     var wire[16];
     var n = shim_encode_input(MehmanGuest_abi(g), event, &wire);
     if (n == 0) { return MehmanError.INVALID_SPEC; }
-    if (_guest_write(h, &wire, n) < 0) { return MehmanError.EXEC_FAILED; }
-    return MehmanError.OK;
+    return _guest_sent(_guest_write(h, &wire, n));
 }
 
 # guest_send_resize(g, w, h): translate + deliver a resize event to the live guest.
@@ -182,12 +245,13 @@ fn guest_send_resize(g, w, h): i64 {
     var wire[16];
     var n = shim_encode_resize(MehmanGuest_abi(g), w, h, &wire);
     if (n == 0) { return MehmanError.INVALID_SPEC; }
-    if (_guest_write(handle, &wire, n) < 0) { return MehmanError.EXEC_FAILED; }
-    return MehmanError.OK;
+    return _guest_sent(_guest_write(handle, &wire, n));
 }
 
-# guest_read(g, buf, len): read up to len bytes of the live guest's output
-# (blocking). -> bytes read, or -1 for a null / not-started guest.
+# guest_read(g, buf, len): read up to len bytes of the live guest's output, waiting for
+# some unless guest_set_nonblocking has been called. -> bytes read, 0 once the guest has
+# closed its output, -EAGAIN (-11) when non-blocking and there is nothing new, or -1 for
+# a null / not-started guest.
 fn guest_read(g, buf, len): i64 {
     if (g == 0) { return 0 - 1; }
     var h = MehmanGuest_handle(g);

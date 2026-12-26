@@ -1,0 +1,100 @@
+# mehman guest-exit smoke: a live guest that exits must not take its host with it.
+#
+# The suite holds this on x86-64 (tests/mehman.tcyr, "a live guest that exits on its
+# own"). This program exists for aarch64, which takes the pending SIGPIPE another way
+# (`_guest_take_sigpipe` in src/guest.cyr) and got it wrong through v1.1.2: the host died
+# with status 141. The suite cannot run there under qemu-user, which loads no seccomp
+# filter, so a confined guest exits 125 before its own program starts. For this program
+# that is as good a guest as any: all it has to do is go.
+#
+# The second half takes every descriptor first, because that other way needs one. CI
+# runs it on both architectures, under `ulimit -n 64`.
+#
+# Build: cyrius build --aarch64 programs/guest_exit_smoke.cyr build/mehman-guest-exit-a64
+# Run:   (ulimit -n 64; qemu-aarch64 build/mehman-guest-exit-a64)   (exit 0 on success)
+
+include "src/main.cyr"
+
+const SIGPIPE_BIT = 0x1000;   # signal 13 in a kernel sigset
+
+var _fails = 0;
+
+fn check(cond, what): i64 {
+    if (cond) { return 0; }
+    _fails = _fails + 1;
+    sys_write(2, "guest_exit_smoke FAIL: ", 23);
+    sys_write(2, what, strlen(what));
+    sys_write(2, "\n", 1);
+    return 1;
+}
+
+# This thread's blocked signals.
+fn blocked(): i64 {
+    var m[8];
+    store64(&m, 0);
+    sys_sigprocmask(0, 0, &m);
+    return load64(&m);
+}
+
+# The descriptor the next open would get.
+fn next_fd(): i64 {
+    var fd = sys_open("/dev/null", O_RDONLY, 0);
+    if (fd >= 0) { sys_close(fd); }
+    return fd;
+}
+
+# A started guest whose output has ended.
+fn gone_guest() {
+    var g = guest_spawn("/bin/true", 8, 4);
+    check(guest_start(g) == MehmanError.OK, "the guest starts");
+    var buf[16];
+    check(guest_read(g, &buf, 16) == 0, "the guest goes");
+    return g;
+}
+
+# Send until the guest refuses, and answer what it refused with. The end of its output
+# can come before its stdin closes, and a send in between is still taken.
+fn refusal(g): i64 {
+    var r = MehmanError.OK;
+    var i = 0;
+    while (r == MehmanError.OK && i < 1000) {
+        r = guest_send_input(g, shim_input_key(0x29, 1));
+        if (r == MehmanError.OK) { sleep_ms(5); }
+        i = i + 1;
+    }
+    return r;
+}
+
+fn main(): i64 {
+    alloc_init();
+
+    var g = gone_guest();
+    var free_fd = next_fd();
+    check(refusal(g) == MehmanError.EXEC_FAILED, "a send to a guest that has gone is EXEC_FAILED");
+    check((blocked() & SIGPIPE_BIT) == 0, "SIGPIPE is not left blocked");
+    check(guest_send_resize(g, 800, 600) == MehmanError.EXEC_FAILED, "and so is a resize");
+    check(next_fd() == free_fd, "the refused sends leave no descriptor open");
+    check(guest_evict(g) == MehmanError.OK, "the guest evicts");
+
+    # The same with no descriptor to be had.
+    g = gone_guest();
+    var fds = 0;
+    while (fds < 4096) {
+        if (sys_open("/dev/null", O_RDONLY, 0) < 0) { break; }
+        fds = fds + 1;
+    }
+    check(fds < 4096, "every descriptor is taken (run this under `ulimit -n 64`)");
+    check(refusal(g) == MehmanError.EXEC_FAILED, "with no descriptor left, still EXEC_FAILED");
+    #ifdef CYRIUS_ARCH_X86
+    check((blocked() & SIGPIPE_BIT) == 0, "with no descriptor left, SIGPIPE is not left blocked");
+    #endif
+    check(guest_send_input(g, shim_input_key(0x29, 1)) == MehmanError.EXEC_FAILED, "and the send after it");
+    check(guest_evict(g) == MehmanError.OK, "that guest evicts too");
+
+    if (_fails != 0) { return 1; }
+    println("mehman guest-exit smoke ok");
+    return 0;
+}
+
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

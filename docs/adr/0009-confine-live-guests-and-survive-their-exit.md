@@ -43,6 +43,12 @@ the caller already had blocked is left to the caller. This is the pattern `lib/t
   reads what its uid can. A guest that stops reading its stdin holds up a send once the 64 KiB pipe is full, until the
   guest exits. The fix here is what makes that send return at all.
 
+> **Corrected at v1.2.0 (2026-12-24)**: the SIGPIPE half held on x86-64 only. The aarch64 arm spelled `rt_sigtimedwait` as a
+> raw 137, which the compiler takes for x86-64's number and issued `statfs`, so the signal stayed pending and killed the host
+> with 141 when the mask came back. aarch64 takes it through a signalfd now, and CI runs both architectures
+> (`programs/guest_exit_smoke.cyr`). The stall in the last point is closed by
+> [ADR 0010](0010-let-a-host-refuse-to-wait-for-a-live-guest.md) for a host that asks for it.
+
 ## Alternatives considered
 
 - **`signal_ignore(SIGPIPE)`,** which the audit and ADR 0006 recommended. It is three lines. But SIG_IGN is process-wide,

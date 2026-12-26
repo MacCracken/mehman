@@ -37,6 +37,77 @@ fn _t_status_has(pid, needle) {
     return 0;
 }
 
+# 1 once a live guest has exited for good, 0 if it has not within 5 s. The end of its
+# output does not say so: an exiting process's descriptors do not close in an order a
+# reader can count on, and through v1.1.2 this suite took fd 0 to go before fd 1. On a busy
+# machine 16 to 26 % of the sends made straight after the end of output still found a
+# reader. A zombie has closed everything, and stays one until guest_evict reaps it.
+fn _t_gone(g) {
+    var pid = persistent_pid(guest_handle(g));
+    var i = 0;
+    while (i < 1000) {
+        if (_t_status_has(pid, "State:\tZ") == 1) { return 1; }
+        sleep_ms(5);
+        i = i + 1;
+    }
+    return 0;
+}
+
+# 1 if a host's end of a live guest's pipes is non-blocking, 0 if it waits. The
+# numbers are F_GETFL and Linux's O_NONBLOCK, a name an agnos build does not have.
+fn _t_nonblocking(fd) {
+    if ((sys_fcntl(fd, 3, 0) & 0x800) != 0) { return 1; }
+    return 0;
+}
+
+# BUSY means nothing was delivered: what did go through arrives whole and in order,
+# and there is room again once the guest reads on. /bin/cat stops reading when its
+# own output is full, and goes on as this drains it.
+#
+# Only for a host that has seen GUEST_BUSY. Were the flag not on the guest's stdin, the
+# host would wait on cat here and cat on the host, and a suite that hangs names nothing.
+fn _t_drained_guest_takes_more(nev) {
+    var cg = guest_spawn("/bin/cat", 8, 4);
+    assert_eq(guest_start(cg), MehmanError.OK, "echoing guest starts");
+    assert_eq(guest_set_nonblocking(cg), MehmanError.OK, "echoing guest non-blocking");
+    var csent = 0;
+    var last = MehmanError.OK;
+    while (last == MehmanError.OK && csent < 800000) {
+        last = guest_send_input(cg, nev);
+        if (last == MehmanError.OK) { csent = csent + 1; }
+    }
+    assert_eq(last, MehmanError.GUEST_BUSY, "an undrained echo fills up too");
+    var cin = PersistentGuest_stdin_fd(guest_handle(cg));
+    var cout = PersistentGuest_stdout_fd(guest_handle(cg));
+    var drain = alloc(65536);
+    var got = 0;
+    var wrong = 0;
+    var again = 0;
+    # 5 s without a byte is a guest that lost some; it ends the loop and fails the count.
+    while (got < csent * 3 && fd_wait_ready(cout, 0, 5000) == 1) {
+        var gn = guest_read(cg, drain, 65536);
+        if (gn <= 0) { break; }
+        var gi = 0;
+        while (gi < gn) {
+            var want = 1;                               # [0x01, 0x29, 1]
+            if ((got + gi) % 3 == 1) { want = 0x29; }
+            if (load8(drain + gi) != want) { wrong = wrong + 1; }
+            gi = gi + 1;
+        }
+        got = got + gn;
+        if (again == 0 && fd_wait_ready(cin, 1, 5000) == 1) {
+            again = 1;
+            assert_eq(guest_send_input(cg, nev), MehmanError.OK, "a drained guest takes events again");
+            csent = csent + 1;
+        }
+    }
+    assert_eq(again, 1, "and it did drain");
+    assert_eq(got, csent * 3, "every event taken came back, and no part of one refused");
+    assert_eq(wrong, 0, "in order and whole");
+    assert_eq(guest_evict(cg), MehmanError.OK, "echoing guest evicts");
+    return 0;
+}
+
 fn main() {
     alloc_init();
 
@@ -51,6 +122,8 @@ fn main() {
     assert_neq(mehman_err_name(MehmanError.EXEC_BLOCKED), 0, "err_name(EXEC_BLOCKED) non-null");
     assert_neq(mehman_err_name(99), 0, "err_name(unknown) non-null");
     assert_streq(mehman_err_name(MehmanError.GUEST_TIMED_OUT), "guest timed out", "err_name(GUEST_TIMED_OUT) is named");
+    assert_streq(mehman_err_name(MehmanError.GUEST_BUSY), "guest is not reading", "err_name(GUEST_BUSY) is named");
+    assert_eq(MehmanError.GUEST_BUSY, 8, "GUEST_BUSY is appended: no earlier value moved");
     assert_eq(mehman_err_print(MehmanError.OK, 0), 0, "err_print returns 0");
 
     # ----- types.cyr — bounded capability set ---------------------------
@@ -197,7 +270,7 @@ fn main() {
     assert_eq(mehman_sandbox_capture_guest(guest_spec_new("/usr/bin/tail -f /tmp/mehman-deadline-guest.txt", caps_swallow_default()), tsurf, dcode), MehmanError.GUEST_TIMED_OUT, "guest that wrote then blocked -> GUEST_TIMED_OUT");
     assert_eq(load8(tbuf), 65, "output written before the kill is captured");
     assert_eq(load8(tbuf + 1), 66, "output written before the kill is captured, byte 1");
-    sys_unlink("/tmp/mehman-deadline-guest.txt");
+    xunlink("/tmp/mehman-deadline-guest.txt");
     # the verdict belongs to one run: it must not leak into the next
     _mehman_deadline_ms = 10000;
     store64(dcode, 0 - 1);
@@ -224,6 +297,13 @@ fn main() {
     assert_eq(load8(wire + 0), 0x01, "key wire tag");
     assert_eq(load8(wire + 1), 0x29, "key code = HID_ESC");
     assert_eq(load8(wire + 2), 1, "key pressed");
+    # pointer button 3 released → [0x02, 3, 0]
+    store8(wire + 2, 9);
+    var pb = shim_input_pointer_button(3, 0);
+    assert_eq(shim_encode_input(MehmanAbi.ABI_SWALLOW, pb, wire), 3, "button encodes to 3 bytes");
+    assert_eq(load8(wire + 0), 0x02, "button wire tag");
+    assert_eq(load8(wire + 1), 3, "button id");
+    assert_eq(load8(wire + 2), 0, "button released");
     # pointer motion (300, 200) → [0x03, x:u16 LE, y:u16 LE]
     var pm = shim_input_pointer_motion(300, 200);
     assert_eq(shim_encode_input(MehmanAbi.ABI_SWALLOW, pm, wire), 5, "motion encodes to 5 bytes");
@@ -253,6 +333,7 @@ fn main() {
     assert_eq(guest_state(lg), MehmanGuestState.GUEST_CREATED, "spawned -> CREATED");
     assert_eq(guest_spec_is_valid(guest_spec(lg)), 1, "guest carries a valid spec");
     assert_eq(surface_is_valid(guest_surface(lg)), 1, "guest carries a valid surface");
+    assert_eq(guest_abi(lg), MehmanAbi.ABI_SWALLOW, "guest speaks the swallow ABI");
     assert_eq(guest_exit_code(lg), 0 - 1, "exit code -1 before first run");
     # map: the compositor mapped a window
     assert_eq(guest_map(lg), MehmanError.OK, "map -> OK");
@@ -289,6 +370,11 @@ fn main() {
     assert_eq(load8(dbuf + 0), 0x01, "delivered byte 0 = key wire tag");
     assert_eq(load8(dbuf + 1), 0x29, "delivered byte 1 = HID_ESC");
     assert_eq(load8(dbuf + 2), 1, "delivered byte 2 = pressed");
+    # and a resize: 800x600 → [0x10, 0x20, 0x03, 0x58, 0x02]
+    assert_eq(guest_send_resize(dg, 800, 600), MehmanError.OK, "send resize -> OK");
+    assert_eq(guest_read(dg, dbuf, 16), 5, "guest received the 5-byte resize (echoed)");
+    assert_eq(load32(dbuf), 0x58032010, "resize tag, width and height's low byte");
+    assert_eq(load8(dbuf + 4), 0x02, "height's high byte");
     # A live guest is confined. Read after the round trip above: confinement is
     # applied before execve, so a guest that has echoed has it. NoNewPrivs is the
     # discriminating line, 0 on an unconfined spawn; Seccomp is already 2 inside a
@@ -309,9 +395,8 @@ fn main() {
     var xg = guest_spawn("/bin/true", 8, 4);
     assert_eq(guest_start(xg), MehmanError.OK, "self-exiting guest starts");
     var xbuf = alloc(16);
-    # guest_read blocks until the guest has gone. An exiting process closes fd 0
-    # before fd 1, so EOF here means its stdin is already closed.
     assert_eq(guest_read(xg, xbuf, 16), 0, "self-exited guest reads EOF");
+    assert_eq(_t_gone(xg), 1, "self-exited guest is gone");
     assert_eq(guest_send_input(xg, shim_input_key(0x29, 1)), MehmanError.EXEC_FAILED, "input to an exited guest -> EXEC_FAILED, and we survive");
     assert_eq(guest_send_resize(xg, 800, 600), MehmanError.EXEC_FAILED, "resize to an exited guest -> EXEC_FAILED, and we survive");
     var xmask[8];
@@ -321,8 +406,62 @@ fn main() {
     assert_eq(guest_evict(xg), MehmanError.OK, "self-exited guest still evicts + reaps");
     assert_eq(guest_handle(xg), 0, "self-exited guest's handle cleared");
 
+    # A guest decides when it reads and when it writes. By default a host waits for it
+    # (the /bin/cat group above relies on that); guest_set_nonblocking stops the waiting.
+    test_group("guest.cyr — a live guest that stops reading (non-blocking)");
+    assert_eq(guest_set_nonblocking(0), MehmanError.INVALID_SPEC, "null guest rejected");
+    var ng = guest_spawn("/bin/sleep 5", 8, 4);   # never reads and never writes
+    assert_eq(guest_set_nonblocking(ng), MehmanError.EXEC_FAILED, "not-started guest rejected");
+    assert_eq(guest_start(ng), MehmanError.OK, "guest that never reads starts");
+    assert_eq(guest_set_nonblocking(ng), MehmanError.OK, "non-blocking -> OK");
+    var nev = shim_input_key(0x29, 1);
+    var nbuf2 = alloc(16);
+    # Were this to wait it would wait out the sleep, then answer 0 for the end of output.
+    assert_eq(guest_read(ng, nbuf2, 16), 0 - 11, "nothing written yet reads -EAGAIN, not a wait");
+    var sent = 0;
+    var last = MehmanError.OK;
+    while (last == MehmanError.OK && sent < 400000) {
+        last = guest_send_input(ng, nev);
+        if (last == MehmanError.OK) { sent = sent + 1; }
+    }
+    # A blocking send would sit here until the guest exited, and answer EXEC_FAILED.
+    assert_eq(last, MehmanError.GUEST_BUSY, "a full stdin answers GUEST_BUSY");
+    assert_gt(sent, 0, "events were taken until it was full");
+    assert_eq(guest_send_resize(ng, 800, 600), MehmanError.GUEST_BUSY, "a resize answers the same");
+    assert_eq(guest_state(ng), MehmanGuestState.GUEST_RUNNING, "a busy guest is still RUNNING");
+    assert_eq(guest_evict(ng), MehmanError.OK, "a busy guest evicts");
+    if (last == MehmanError.GUEST_BUSY) { _t_drained_guest_takes_more(nev); }
+
+    # Both ends or neither. A pipe refuses the flag when its descriptor is closed.
+    var hg = guest_spawn("/bin/sleep 5", 8, 4);
+    assert_eq(guest_start(hg), MehmanError.OK, "guest with no output end starts");
+    var hin = PersistentGuest_stdin_fd(guest_handle(hg));
+    sys_close(PersistentGuest_stdout_fd(guest_handle(hg)));
+    assert_eq(guest_set_nonblocking(hg), MehmanError.EXEC_FAILED, "a refusing output end -> EXEC_FAILED");
+    assert_eq(_t_nonblocking(hin), 0, "and the input end still waits");
+    assert_gt(fd_set_nonblocking(hin), 0 - 1, "a host sets the input end itself");
+    assert_eq(guest_set_nonblocking(hg), MehmanError.EXEC_FAILED, "refused again");
+    assert_eq(_t_nonblocking(hin), 1, "and the host's own setting is kept");
+    assert_eq(guest_evict(hg), MehmanError.OK, "guest with no output end evicts");
+    hg = guest_spawn("/bin/sleep 5", 8, 4);
+    assert_eq(guest_start(hg), MehmanError.OK, "guest with no input end starts");
+    var hout = PersistentGuest_stdout_fd(guest_handle(hg));
+    sys_close(PersistentGuest_stdin_fd(guest_handle(hg)));
+    assert_eq(guest_set_nonblocking(hg), MehmanError.EXEC_FAILED, "a refusing input end -> EXEC_FAILED");
+    assert_eq(_t_nonblocking(hout), 0, "and the output end still waits");
+    assert_eq(guest_evict(hg), MehmanError.OK, "guest with no input end evicts");
+
+    # A guest that has gone is not a busy one, and its end of output is not "nothing yet".
+    var eg = guest_spawn("/bin/true", 8, 4);
+    assert_eq(guest_start(eg), MehmanError.OK, "short guest starts");
+    assert_eq(guest_set_nonblocking(eg), MehmanError.OK, "short guest non-blocking");
+    assert_eq(_t_gone(eg), 1, "short guest goes");
+    assert_eq(guest_read(eg, nbuf2, 16), 0, "end of output still reads 0");
+    assert_eq(guest_send_input(eg, nev), MehmanError.EXEC_FAILED, "a gone guest is EXEC_FAILED, not GUEST_BUSY");
+    assert_eq(guest_evict(eg), MehmanError.OK, "short guest evicts");
+
     return assert_summary();
 }
 
-var exit_code = main();
-syscall(60, exit_code);
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

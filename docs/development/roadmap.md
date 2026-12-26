@@ -9,7 +9,7 @@
 _Define before tagging v0.1.0:_
 
 - [x] Public API frozen — every exported symbol documented ([`docs/api.md`](../api.md)) and tested
-- [x] Test coverage adequate for the surface area — 109 asserts across M1–M4 + delivery
+- [x] Test coverage adequate for the surface area — 109 asserts across M1–M4 + delivery at v1.0.x
 - [x] Benchmarks captured in `docs/benchmarks.md`
 - [x] At least one downstream consumer green — aethersafha 0.4.0 consumes mehman
       (types / surface / sandbox) and hosts+runs+captures a live foreign guest
@@ -124,16 +124,23 @@ M1–M4 are shipped and the v1.0 criteria are met, so no milestone is open. Thes
 - **Binary frames over stdout** — waits on kavach. A capture runs by the true byte count since v1.1.2, but kavach's gate reads
   all of a guest's stdout as text and quarantines most pixel data (`EXEC_BLOCKED`). That needs a binary path through the gate
   (on kavach's roadmap), or the shared-memory handoff below. See the note on
-  [ADR 0004](../adr/0004-m2-surface-capture-stdout-as-framebuffer.md).
+  [ADR 0004](../adr/0004-m2-surface-capture-stdout-as-framebuffer.md). Still so at kavach 3.14.10, measured 2026-12-24: 256 KiB
+  of random bytes and a 256×256 XRGB gradient are blocked, a solid colour passes.
 - **A filesystem bound for guests** — `policy_basic()` names no landlock rule, so a guest reads what its uid can. Needs a
   decision on what a guest may see.
-- **A guest that stops reading cannot stall the compositor** — waits on non-blocking `persistent_send` /
-  `persistent_read` in kavach. A send blocks once the 64 KiB pipe is full.
 - **Real pixels** — a shared-memory handoff, so a guest that renders is captured. Stdout is still the framebuffer.
-- **aethersafha adopts `MehmanGuest`** in its `foreign.cyr` — its repo, and its surface-import API ("Bite G").
+- **aethersafha adopts `MehmanGuest`** in its `foreign.cyr` — its repo. It hosts a one-shot guest through
+  `mehman_sandbox_capture_guest` today. When it drives a live one, it calls `guest_set_nonblocking`.
 - **A streaming scan of live guest output** — audit finding 4.
+- **Guests on agnos** — waits on kavach. Its process backend and its persistent guests are Linux code. Built with `--agnos` and
+  run under `mirshi` at kavach 3.14.10, `guest_start` returns `SANDBOX_CREATE_FAILED`, and `guest_run` returns `OK` with exit
+  code 1 though no guest ran. Not run on the agnos kernel. `guest_set_nonblocking` then needs an agnos arm (ADR 0010).
 
-Closed at v1.1.2: live guests are confined, a guest that exits no longer kills the host
+Closed at v1.2.0: a guest that stops reading or writing cannot stall a host that called `guest_set_nonblocking`
+([ADR 0010](../adr/0010-let-a-host-refuse-to-wait-for-a-live-guest.md)). This was listed as waiting on kavach and did not
+need it. A guest that exits no longer kills an aarch64 host.
+
+Closed at v1.1.2: live guests are confined, a guest that exits no longer kills an x86-64 host
 ([ADR 0009](../adr/0009-confine-live-guests-and-survive-their-exit.md)), and a capture no longer stops at the first NUL.
 
 ## Out of scope (for v1.0)

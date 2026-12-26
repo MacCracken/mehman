@@ -119,6 +119,9 @@ however it is invoked; a `-D` would make the wrong build the silent default.
   `lib/` the default build then under-populates; re-run plain `cyrius deps` after.
   `cyrius.lock` is safe either way (the sandbox-off resolve visits no named dep,
   so the lock write is skipped), but lib/ is vendored additively and never pruned.
+  ⚠ The lock is no longer safe, measured at cyrius 6.7.18 and 6.7.24: the
+  sandbox-off resolve rewrites `cyrius.lock` to its own few rows. At 6.7.24 the same
+  plain `cyrius deps` afterwards puts it back byte for byte.
   This is why CI runs it as a separate job with its own checkout, and why merging
   the two jobs would make the guard vacuous.
 

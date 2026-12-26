@@ -35,7 +35,7 @@ cyrius test                                          # run tests/*.tcyr
 ```
 
 ⛔ Do **not** run `cyrius lib sync --full` first. `cyrius deps` alone is the whole
-vendor step; `--full` copies the entire 102-module pinned snapshot, so the build
+vendor step; `--full` copies the entire pinned stdlib snapshot, so the build
 resolves modules the manifest never declared and a dependency gap that breaks real
 consumers stays invisible. It was removed from CI at v1.0.2 for exactly that — it
 had been hiding a missing `sakshi` declaration since 2026-07-03. If a symbol comes
@@ -48,7 +48,7 @@ contract a compositor imports — builds with kavach absent from both the manife
 and the include chain:
 
 ```sh
-rm -rf lib && cyrius deps --no-default-features       # 20 modules; no kavach/sigil/sandhi/tls
+rm -rf lib && cyrius deps --no-default-features       # 21 modules; no kavach/sigil/sandhi/tls
 cyrius build --no-default-features programs/surface_smoke.cyr build/mehman-surface-smoke
 ./build/mehman-surface-smoke
 ```
@@ -58,8 +58,9 @@ manifest half) *and* `#define MEHMAN_NO_SANDBOX 1` (the source half, set by
 `programs/surface_smoke.cyr` itself). `[features]` gates dependency resolution
 only. Building the sandbox-**on** entry point with `--no-default-features` fails by
 design. The `rm -rf lib` is not optional — vendoring is additive and never prunes,
-so resolving over a default `lib/` still sees all 77 heavy modules. Re-run plain
-`cyrius deps` afterwards to get back to the default build.
+so resolving over a default `lib/` still sees all of kavach's heavy modules. This
+resolve also rewrites `cyrius.lock` to its own 21 rows: re-run plain `cyrius deps`
+afterwards, which puts back both the default `lib/` and the tracked lock.
 
 ## Consume mehman's surface contract (no kavach)
 
@@ -74,7 +75,7 @@ stdlib = ["string", "fmt", "alloc", "io", "vec", "str", "syscalls"]  # your own 
 
 [deps.mehman]
 git     = "https://github.com/MacCracken/mehman.git"
-path    = "../mehman"
+tag     = "<a mehman release>"
 modules = ["src/types.cyr", "src/surface.cyr"]   # surface contract only — no sandbox
 ```
 
@@ -83,6 +84,25 @@ parsed, so it stays off by default). `cyrius deps` then materializes
 `lib/mehman_types.cyr` + `lib/mehman_surface.cyr` and skips kavach entirely. Use
 `MehmanSurface` / `MehmanPixelFormat` + the validators; the pixel format is
 value-aligned with bhumi's `BHUMI_FMT_XRGB8888`, so no remap on handoff.
+
+## Consume all of mehman
+
+The bundle, `dist/mehman.cyr`, holds every module, so it needs kavach beside it:
+
+```toml
+[deps.kavach]
+git     = "https://github.com/MacCracken/kavach.git"
+tag     = "<kavach's tag>"           # the one that release's cyrius.cyml names
+modules = ["dist/kavach.cyr"]
+
+[deps.mehman]
+git     = "https://github.com/MacCracken/mehman.git"
+tag     = "<a mehman release>"
+modules = ["dist/mehman.cyr"]
+```
+
+⚠ This needs v1.2.0 or newer. The bundle in v1.0.3 to v1.1.2 held no mehman function,
+and older tags have none: with one of those, list the `src/` modules instead.
 
 ## License
 

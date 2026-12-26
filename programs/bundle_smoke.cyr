@@ -1,0 +1,53 @@
+# mehman bundle smoke: `dist/mehman.cyr` is what a consumer that declares it gets.
+#
+# Every other program here includes `src/main.cyr`, so none of them notices what the
+# bundle holds. Through v1.1.2 it held the include chain's comments and not one mehman
+# function, because `[lib] modules` listed src/main.cyr alone and `cyrius distlib` drops
+# a local include. This program includes the bundle and nothing from src/, the way a
+# consumer does: kavach first, then mehman.
+#
+# Build: cyrius build programs/bundle_smoke.cyr build/mehman-bundle-smoke
+# Run:   ./build/mehman-bundle-smoke   (exit 0 on success)
+
+include "lib/kavach.cyr"
+include "dist/mehman.cyr"
+
+var _fails = 0;
+
+fn check(cond, what): i64 {
+    if (cond) { return 0; }
+    _fails = _fails + 1;
+    sys_write(2, "bundle_smoke FAIL: ", 19);
+    sys_write(2, what, strlen(what));
+    sys_write(2, "\n", 1);
+    return 1;
+}
+
+fn main(): i64 {
+    alloc_init();
+
+    # One guest run and captured: types, sandbox, surface and guest.
+    var g = guest_spawn("/bin/echo AB", 8, 4);
+    check(g != 0, "guest_spawn");
+    check(guest_map(g) == MehmanError.OK, "guest_map");
+    check(guest_run(g) == MehmanError.OK, "guest_run");
+    var px = MehmanSurface_buffer(guest_surface(g));
+    check(load8(px) == 65 && load8(px + 1) == 66, "the guest's output is on its surface");
+    check(guest_evict(g) == MehmanError.OK, "guest_evict");
+
+    # One live guest sent an event: shim, and guest's delivery half.
+    g = guest_spawn("/bin/cat", 8, 4);
+    check(guest_start(g) == MehmanError.OK, "guest_start");
+    check(guest_send_input(g, shim_input_key(0x29, 1)) == MehmanError.OK, "guest_send_input");
+    var buf[16];
+    check(guest_read(g, &buf, 16) == 3, "guest_read");
+    check(load8(&buf) == SHIM_TAG_KEY && load8(&buf + 1) == 0x29, "the event came back");
+    check(guest_evict(g) == MehmanError.OK, "the live guest evicts");
+
+    if (_fails != 0) { return 1; }
+    println("mehman bundle smoke ok");
+    return 0;
+}
+
+fn _entry(): i64 { var r = main(); syscall(SYS_EXIT, r); return 0; }
+_entry();

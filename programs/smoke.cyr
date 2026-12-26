@@ -1,6 +1,6 @@
-# mehman smoke test — proves the library compiles end-to-end and the
-# stdlib include chain resolves. CI builds this to confirm no
-# regression in the dist bundle.
+# mehman smoke test — proves that src/main.cyr's include chain compiles and links. CI
+# builds it, and fails the job if a struct in it is declared twice with different layouts.
+# It says nothing about dist/mehman.cyr; programs/bundle_smoke.cyr is the test of that.
 #
 # Build: cyrius build programs/smoke.cyr build/mehman-smoke
 # Run:   ./build/mehman-smoke   (exit 0 on success)

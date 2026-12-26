@@ -12,8 +12,8 @@ symbol a consumer (aethersafha) depends on is listed here; all are exercised by
   before that it was a claim, and a broken one; see
   [ADR 0007](adr/0007-make-the-sandbox-off-build-real.md).
 - **Sandbox** (`src/sandbox.cyr`, `src/guest.cyr`) — the kavach-backed execution:
-  run/capture and the live guest lifecycle. Requires the `sandbox` feature (kavach
-  3.7.0).
+  run/capture and the live guest lifecycle. Requires the `sandbox` feature: kavach,
+  at the tag `cyrius.cyml` pins. `dist/mehman.cyr` holds both tiers, so it is this one.
 
 Pointer-typed values are `i64`. Constructors return `0` on OOM / invalid input.
 `MehmanError` codes: `OK`(0) is success; a returned pointer of `0` is failure.
@@ -22,7 +22,7 @@ Pointer-typed values are `i64`. Constructors return `0` on OOM / invalid input.
 
 | Symbol | Signature | Description |
 |---|---|---|
-| `MehmanError` | enum | `OK`, `INVALID_SPEC`, `SANDBOX_CREATE_FAILED`, `EXEC_FAILED`, `EXEC_BLOCKED`, `GUEST_REAP_FAILED`, `CAPABILITY_DENIED`, `GUEST_TIMED_OUT` |
+| `MehmanError` | enum | `OK`, `INVALID_SPEC`, `SANDBOX_CREATE_FAILED`, `EXEC_FAILED`, `EXEC_BLOCKED`, `GUEST_REAP_FAILED`, `CAPABILITY_DENIED`, `GUEST_TIMED_OUT`, `GUEST_BUSY` |
 | `mehman_err_name` | `(code) -> cstr` | human name for a `MehmanError` |
 | `mehman_err_print` | `(code, detail) -> 0` | print `mehman: <name>[: <detail>]` to stderr |
 | `MehmanCaps` | struct | bounded capability set: `native_protocol`, `mediated_io` |
@@ -92,16 +92,28 @@ untouched. See [ADR 0008](adr/0008-report-a-deadline-kill-as-its-own-error.md).
 | `guest_spawn` | `(command, w, h) -> MehmanGuest*` | build spec + XRGB8888 surface + swallow ABI (CREATED) |
 | `guest_map` | `(g) -> MehmanError` | CREATED/MAPPED → MAPPED |
 | `guest_run` | `(g) -> MehmanError` | one-shot run + capture (M2); → RUNNING, except a guest killed at its deadline (`GUEST_TIMED_OUT`), which keeps its state |
-| `guest_start` | `(g) -> MehmanError` | **launch a persistent live guest** (M3) under `policy_basic()`; → RUNNING, sets `handle` |
-| `guest_send_input` | `(g, event) -> MehmanError` | **shim-encode + deliver an input event** to the live guest; `EXEC_FAILED` if not started or gone |
-| `guest_send_resize` | `(g, w, h) -> MehmanError` | shim-encode + deliver a resize event; `EXEC_FAILED` if not started or gone |
-| `guest_read` | `(g, buf, len) -> i64` | read the live guest's output (bytes, or -1) |
+| `guest_start` | `(g) -> MehmanError` | **launch a persistent live guest** (M3) under `policy_basic()`; → RUNNING, sets `handle`; always `SANDBOX_CREATE_FAILED` on agnos |
+| `guest_set_nonblocking` | `(g) -> MehmanError` | **stop waiting for this live guest to read or write** (v1.2.0): sends return `GUEST_BUSY`, reads -11; after `guest_start`, for that guest's life; `EXEC_FAILED`, with nothing changed, if not started or a pipe refuses |
+| `guest_send_input` | `(g, event) -> MehmanError` | **shim-encode + deliver an input event** to the live guest; `EXEC_FAILED` if not started or gone; waits while its stdin is full, or `GUEST_BUSY` |
+| `guest_send_resize` | `(g, w, h) -> MehmanError` | shim-encode + deliver a resize event; same returns |
+| `guest_read` | `(g, buf, len) -> i64` | read the live guest's output, waiting for some: bytes, 0 at its end, -1 if null / not started; non-blocking, -11 (-EAGAIN) when there is nothing new |
 | `guest_evict` | `(g) -> MehmanError` | terminate + reap the live handle; → EVICTED |
 | `guest_spec/surface/abi/state/exit_code/handle` | `(g) -> i64` | field accessors |
 
+**A host with a frame loop calls `guest_set_nonblocking` on every live guest.** A guest
+decides when it reads and when it writes, and by default one that stops holds its host
+in `guest_send_*` or `guest_read` for as long as it likes. `GUEST_BUSY` means nothing of
+that event was delivered: keep it, drop it, or evict the guest. See
+[ADR 0010](adr/0010-let-a-host-refuse-to-wait-for-a-live-guest.md).
+
+**Guests run on Linux only.** kavach (3.14.10) starts none on agnos. There `guest_start`
+returns `SANDBOX_CREATE_FAILED`, so a send and `guest_set_nonblocking` return
+`EXEC_FAILED`, as for any guest that is not started. ⚠ A one-shot run returns `OK` there,
+with exit code 1 and an empty surface, though no guest ran.
+
 ## Consuming mehman
 
-See the [README](../README.md) "Consume mehman's surface contract" section. The
+See the [README](../README.md)'s two "Consume" sections. The
 dep-free tier needs no kavach; the sandbox tier requires the `sandbox` feature and
 the kavach tag `cyrius.cyml` pins. Stability: this surface is **frozen at v1.0** —
 additive changes only within 1.x.
@@ -130,3 +142,6 @@ bounds the filesystem: a guest reads what its uid can.
 `mehman_sandbox_capture_guest` and `guest_run` capture past a NUL, and a guest writing
 binary to stdout may return `EXEC_BLOCKED` where it passed clipped: kavach's gate reads
 all of it as text.
+
+⚠ **Through v1.1.2 a live guest that exited could still kill an aarch64 host** with
+SIGPIPE; the v1.1.2 repair worked on x86-64 only. Fixed at v1.2.0.

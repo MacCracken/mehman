@@ -5,6 +5,13 @@
 
 ## Version
 
+**1.2.0** — cut 2026-12-24. Toolchain `6.7.18` → `6.7.24`, kavach `3.14.9` → `3.14.10`, sigil in the build
+`3.13.15` → `3.14.9`. Adds `guest_set_nonblocking` and `MehmanError.GUEST_BUSY`, so a host can refuse to wait for a live
+guest ([ADR 0010](../adr/0010-let-a-host-refuse-to-wait-for-a-live-guest.md)). A live guest that exits no longer kills an
+**aarch64** host, which v1.1.2 fixed on x86-64 only. `dist/mehman.cyr` holds mehman's functions; from v1.0.3 to v1.1.2 it
+held none. `lib/` resolves to 72 modules (21 sandbox-off). Build, the four smokes, **188 asserts**, 3 benches and fuzz all
+green, run as CI runs them and on `ubuntu:26.04`.
+
 **1.1.2** — cut 2026-11-08. kavach `3.14.6` → `3.14.9`, on the same 6.7.18 pin. ⚠ Three changes to what a guest can do: a
 one-shot guest has no network (kavach 3.14.8), a live guest is now confined, which it never was, and a guest's stdout is
 captured and scanned past its first NUL (kavach 3.14.9), so binary stdout can return `EXEC_BLOCKED`. A live guest that
@@ -64,12 +71,17 @@ benchmarks, a green downstream consumer (aethersafha), complete CHANGELOG, and a
 
 ## Toolchain
 
-- **Cyrius pin**: `6.7.18` (in `cyrius.cyml [package].cyrius`). Build + smoke +
-  **141-assert** suite + 3 benches + fuzz green.
-- **kavach**: `3.14.9` (`[deps.kavach].tag`, optional behind the default-on
-  `sandbox` feature), pinned to cyrius 6.7.18.
-- **sigil**: `3.13.15`, declared by kavach and shipped by the 6.7.18 stdlib snapshot,
-  so the two agree: `lib/sigil.cyr` is byte-identical to the tag.
+- **Cyrius pin**: `6.7.24` (in `cyrius.cyml [package].cyrius`). Build + smokes +
+  **188-assert** suite + 3 benches + fuzz green.
+- **kavach**: `3.14.10` (`[deps.kavach].tag`, optional behind the default-on
+  `sandbox` feature), pinned to cyrius 6.7.24.
+- **sigil**: `3.14.9`, from the 6.7.24 stdlib snapshot. kavach declares 3.14.10 and
+  the snapshot wins; the two differ in Windows code only. `cyrius.lock` still pins
+  the commit of the tag kavach declares.
+- **A raw syscall number is read as x86-64's** in an aarch64 build too, and renumbered.
+  ⛔ Spelling aarch64's own number raw issues another call, which is how the SIGPIPE repair
+  of v1.1.2 did nothing there. Use the stdlib's name, or put the x86-64 number in an
+  x86-64 arm.
 - **Guest confinement.** Both paths run `policy_basic()`: seccomp, `no_new_privs`, a landlock domain of the guest's own,
   and, as root, kavach's twelve capabilities. Network is denied where the kernel has landlock ABI v4 (Linux 6.7), with no
   namespace; AF_UNIX and AF_NETLINK stay open. ⚠ No filesystem bound: a guest reads what its uid can. ⛔ `guest_start`
@@ -95,14 +107,18 @@ benchmarks, a green downstream consumer (aethersafha), complete CHANGELOG, and a
   through `/proc/self/fd/N`. To check a uutils host locally, build on the host and
   run the static binary in a container:
   `docker run --rm -v "$PWD/build:/t:ro" ubuntu:26.04 sh -c /t/<binary>`.
-- **`lib/` model**: `cyrius deps` alone, from an empty tree (`rm -rf lib`: it now
-  holds `lib/unicode/`) — **77 modules** default, **20** with
-  `--no-default-features`. Do not use `cyrius lib sync
-  --full`; it copies the whole 102-module snapshot and hides undeclared
-  dependencies from the build (removed from CI at v1.0.2). ⚠ Vendoring is
+- **`lib/` model**: `cyrius deps` alone, from an empty tree (`rm -rf lib`) — **72
+  modules** default, **21** with `--no-default-features`. Do not use `cyrius lib sync
+  --full`; it copies the whole pinned snapshot (124 modules at 6.7.24) and hides
+  undeclared dependencies from the build (removed from CI at v1.0.2). ⚠ Vendoring is
   ADDITIVE — `cyrius deps` never prunes, so a sandbox-off resolve run over a
-  default `lib/` still sees all 77 heavy modules. Re-resolve from an empty tree
-  when switching configurations; this is why CI runs the two as separate jobs.
+  default `lib/` still sees all of kavach's heavy modules. Re-resolve from an empty tree
+  when switching configurations; this is why CI runs the two as separate jobs. ⚠ The
+  sandbox-off resolve also rewrites `cyrius.lock` to its own 21 rows; a plain `cyrius
+  deps` afterwards puts the tracked lock back.
+- **`dist/` model**: `cyrius distlib` bundles `[lib] modules` and drops local includes,
+  so that list names the five `src/` modules, not `src/main.cyr`. A new module goes in
+  both. `dist/mehman.deps` is the bundle's stdlib sidecar.
 - **`[deps].stdlib` is mehman's OWN needs only** — six leaves (`alloc`, `assert`,
   `bench`, `string`, `syscalls`, `vec`). kavach's transitive set arrives from its
   `dist/kavach.deps` sidecar, automatically. ⛔ Do not re-add kavach's leaves by
@@ -152,7 +168,8 @@ benchmarks, a green downstream consumer (aethersafha), complete CHANGELOG, and a
   CREATED → MAPPED → RUNNING → EVICTED state machine (+ accessors). Plus the **M3
   live-delivery** path: `guest_start` (confined persistent kavach guest),
   `guest_send_input` / `guest_send_resize` (shim-encode + stream to the live guest,
-  surviving one that has exited), `guest_read`. The real public surface (retires the
+  surviving one that has exited), `guest_read`, and `guest_set_nonblocking` (v1.2.0: a
+  guest that stops reading or writing cannot hold the host). The real public surface (retires the
   sentinel). Rides the `sandbox` feature (kavach).
 
 ## M1 status — shipped (v0.2.0)
@@ -175,8 +192,11 @@ as a Cyrius library — is resolved). See
   builds resolved through `path = "../kavach"` — the same tag-vs-path split that
   produced the 1.0.1 incident, in the opposite direction.
 - **Known-benign warnings** at this pin: the `sigil` stdlib-leaf note from `cyrius
-  deps` and ~663 KB of static data (`CYRIUS_DCE=1` drops the unreachable surface). **0 `duplicate fn`** across the smoke, test, bench
-  and fuzz units.
+  deps`, ~1.5 MB of static data (`CYRIUS_DCE=1` drops the unreachable surface), and
+  `cyrius distlib` listing 33 names undefined for `x86_64-windows`. Those are Linux calls
+  and flags: kavach uses all 33, mehman's own code two of them, and neither project is
+  built for Windows. A name listed for any other target is a real gap. **0 `duplicate
+  fn`** across the smoke, test, bench and fuzz units.
 
 ## M2 status — shipped (v0.3.0)
 
@@ -236,12 +256,19 @@ pieces directly; adopting the handle is a follow-on).
   delivery (persistent /bin/cat guest: encode → deliver → read back) + the guest
   deadline (real guests killed at a 200 ms deadline, via the private
   `_mehman_deadline_ms`) + live-guest confinement (read from `/proc/<pid>/status`) + a
-  live guest that exits on its own + capture past an embedded NUL. **141 asserts, all
-  passing** on `cyrius test`.
-- `tests/mehman.bcyr` — **benchmarks** of the compute hot paths (capture blit
-  ~666 MiB/s; shim event translation ~13–14 ns/event); results in
-  [`../benchmarks.md`](../benchmarks.md). Run: `cyrius bench tests/mehman.bcyr`.
+  live guest that exits on its own + capture past an embedded NUL + a non-blocking
+  guest that stops reading, resumes, has gone, or has a pipe that refuses. **188
+  asserts, all passing** on `cyrius test`. It has run on x86-64 only: `qemu-user` loads no seccomp filter, so a
+  confined guest exits 125 there before it runs.
+- `tests/mehman.bcyr` — **benchmarks** of the compute hot paths (capture blit, shim
+  event translation); results in [`../benchmarks.md`](../benchmarks.md). Run:
+  `cyrius bench tests/mehman.bcyr`.
 - `tests/mehman.fcyr` — fuzz stub
+- `programs/bundle_smoke.cyr` — **the bundle guard** (v1.2.0): includes `dist/mehman.cyr`
+  and `lib/kavach.cyr` alone, and runs a one-shot and a live guest.
+- `programs/guest_exit_smoke.cyr` — **the guest-exit guard** (v1.2.0), for x86-64 and for
+  aarch64 under `qemu-aarch64`: sends to a guest that has gone, with descriptors free and
+  with none left. Run it under `ulimit -n 64`.
 - `programs/surface_smoke.cyr` — **the sandbox-off guard** (v1.0.2): 25 checks over
   the light half (`types` / `surface` / `shim`) with kavach absent from both the
   manifest and the include chain. Run:
@@ -255,7 +282,7 @@ pieces directly; adopting the handle is a follow-on).
 
 Direct (declared in `cyrius.cyml`):
 
-- **kavach 3.14.9** — sandbox-execution surface (one-shot + persistent-guest),
+- **kavach 3.14.10** — sandbox-execution surface (one-shot + persistent-guest),
   **`optional = true`** behind the
   default-on `sandbox` feature (cyrius dependency-model lever 2). Consumed as
   `dist/kavach.cyr` via `[deps.kavach]` (git + `../kavach` path); pulls transitive
@@ -264,26 +291,29 @@ Direct (declared in `cyrius.cyml`):
 - stdlib — **six leaves of mehman's own** (`alloc`, `assert`, `bench`, `string`,
   `syscalls`, `vec`); kavach's transitive union arrives from `dist/kavach.deps`.
   This is mehman's build concern only; **consumers declare their own** stdlib.
-- `lib/` is gitignored: **`cyrius deps` alone** regenerates it (77 modules) — from
+- `lib/` is gitignored: **`cyrius deps` alone** regenerates it (72 modules) — from
   an empty tree on a pin move. ⛔ Do **not** use `cyrius lib sync --full`: it copies
-  the entire 102-module pinned snapshot, so the build resolves modules the manifest
+  the entire pinned snapshot, so the build resolves modules the manifest
   never declared and a dependency gap that breaks real consumers stays invisible.
   Removed from both CI workflows at v1.0.2. The no-kavach consumer path is
   documented by a clean-room consumer
   (see [ADR 0003](../adr/0003-feature-gate-kavach-for-standalone-surface-consumption.md))
   **and, since v1.0.2, built on every push** by the `surface-only` CI job
-  (`cyrius deps --no-default-features` → 20 modules → build + run
+  (`cyrius deps --no-default-features` → 21 modules → build + run
   `programs/surface_smoke.cyr`). See
   [ADR 0007](../adr/0007-make-the-sandbox-off-build-real.md).
 
 ## Consumers
 
-Intended: **aethersafha** (compositor) — sources foreign-app surfaces from mehman.
-As of the feature-gate migration (see [ADR 0003](../adr/0003-feature-gate-kavach-for-standalone-surface-consumption.md)),
-aethersafha **can** consume mehman's surface/type contract (`src/types.cyr` +
-`src/surface.cyr`) with a light footprint and no kavach cascade — verified by a
-clean-room consumer. Not yet wired on aethersafha's side (its "Bite G"): it still
-lacks a surface-import API, and a guest producing pixels (not stdout) is absent.
+**aethersafha** (compositor) — takes `src/types.cyr`, `src/surface.cyr` and
+`src/sandbox.cyr` by tag, with its own `[deps.kavach]`. Its `src/foreign.cyr` builds a
+guest spec and an XRGB8888 surface, runs the guest through
+`mehman_sandbox_capture_guest`, and shows the surface in a hosted window. At 0.18.3 it is
+on mehman 1.1.2 and kavach 3.14.9. It drives no live guest, so nothing outside this repo
+calls `guest_start` yet. A guest that produces pixels, not text on stdout, is still absent.
+
+The light half alone (`src/types.cyr` + `src/surface.cyr`) needs no kavach; see
+[ADR 0003](../adr/0003-feature-gate-kavach-for-standalone-surface-consumption.md).
 
 ## Next
 

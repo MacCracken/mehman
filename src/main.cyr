@@ -30,9 +30,10 @@
 # bhumi is MVP and built first; mehman is POST-MVP (the swallow stage) and is
 # scaffolded now only so the seam exists.
 #
-# Re-exported via dist/mehman.cyr (cyrius distlib). Domain modules land in the
-# sibling files above as the milestones land (see docs/development/roadmap.md);
-# programs/smoke.cyr proves the include chain compiles end-to-end.
+# This file is the include chain for the programs and tests in this repo. The bundle,
+# dist/mehman.cyr, is made from the modules themselves (`[lib] modules` in cyrius.cyml),
+# so a new module goes in both lists. programs/smoke.cyr proves this chain compiles and
+# programs/bundle_smoke.cyr the bundle.
 
 # --- module include chain ---
 # Ordered for Cyrius single-pass forward-reference resolution: the foundation

@@ -4,14 +4,24 @@ version = "${file:VERSION}"
 description = "mehman — sovereign compat/swallow surface backend for the AGNOS compositor (hosts foreign-app surfaces in a kavach sandbox)"
 license = "GPL-3.0-only"
 language = "cyrius"
-cyrius = "6.7.18"
+cyrius = "6.7.24"
 
 [build]
 entry = "programs/smoke.cyr"
 output = "build/mehman-smoke"
 
 [lib]
-modules = ["src/main.cyr"]
+# What `cyrius distlib` puts in dist/mehman.cyr, in src/main.cyr's include order. NOT
+# src/main.cyr itself: distlib drops its local includes, so a bundle of it alone held no
+# mehman function at all, which is what v1.0.3 to v1.1.2 shipped. A new
+# module goes in both lists. programs/bundle_smoke.cyr builds against the bundle in CI.
+modules = [
+    "src/types.cyr",
+    "src/sandbox.cyr",
+    "src/surface.cyr",
+    "src/shim.cyr",
+    "src/guest.cyr",
+]
 
 [deps]
 stdlib = ["alloc", "assert", "bench", "string", "syscalls", "vec"]
@@ -78,6 +88,6 @@ sandbox = ["kavach"]
 [deps.kavach]
 git      = "https://github.com/MacCracken/kavach.git"
 path     = "../kavach"
-tag      = "3.14.9"
+tag      = "3.14.10"
 modules  = ["dist/kavach.cyr"]
 optional = true

@@ -15,6 +15,9 @@ jobs:
   build-and-test:
     name: Build & Test
     runs-on: ubuntu-latest
+    # The steps below run live guests. One that is waited for and never answers would hold
+    # the job until GitHub's own limit of six hours.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@34e114876b0b11c390a56381ad16ebd13914f8d5 # v4 (pinned — CVE-21)
 
@@ -29,8 +32,11 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run. In `curl … | sh` a failed download is an empty script, which
+          # succeeds, and the job stops later at a missing `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       - name: Resolve dependencies
@@ -41,7 +47,7 @@ jobs:
         # ⛔ A `cyrius lib sync --full` used to run before this, justified as
         # "required since the toolchain stopped auto-vendoring stdlib on bare
         # `cyrius deps`". That is no longer true, and keeping it was actively
-        # harmful: `--full` copies the ENTIRE pinned snapshot (102 modules) so CI
+        # harmful: `--full` copies the ENTIRE pinned snapshot (every stdlib module) so CI
         # compiled against modules the manifest never asked for. A real consumer
         # resolving mehman gets only the declared set (+ each active dep's sidecar
         # leaves) — so CI could stay green on a dependency gap that broke everyone
@@ -75,6 +81,34 @@ jobs:
         # tests/${proj}.tcyr.
         run: cyrius test
 
+      - name: Bundle
+        # `dist/mehman.cyr` is what a consumer that declares the bundle gets, and every
+        # other program here includes src/main.cyr. Through v1.1.2 the bundle held no
+        # mehman function, and nothing in CI could tell. `--check` holds the committed
+        # bundle to its sources; the smoke builds against it and runs two guests.
+        run: |
+          cyrius distlib --check
+          cyrius build programs/bundle_smoke.cyr build/mehman-bundle-smoke
+          ./build/mehman-bundle-smoke
+
+      - name: Install qemu-user
+        run: |
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq qemu-user
+          qemu-aarch64 --version | head -1
+
+      - name: A guest that exits, on both architectures
+        # aarch64 takes a pending SIGPIPE another way than x86-64, and through v1.1.2 the
+        # host died of it there (141). The suite itself does not run under qemu-user,
+        # which loads no seccomp filter; see the program's header. `ulimit -n 64` is for
+        # its second half, which takes every descriptor first.
+        run: |
+          cyrius build programs/guest_exit_smoke.cyr build/mehman-guest-exit
+          cyrius build --aarch64 programs/guest_exit_smoke.cyr build/mehman-guest-exit-a64
+          ulimit -n 64
+          timeout 120 ./build/mehman-guest-exit
+          timeout 120 qemu-aarch64 build/mehman-guest-exit-a64
+
   surface-only:
     name: Surface-only build (sandbox off)
     runs-on: ubuntu-latest
@@ -88,14 +122,17 @@ jobs:
           set -e
           CYRIUS_VERSION="$(grep '^cyrius = ' cyrius.cyml | head -1 | sed 's/cyrius = "\(.*\)"/\1/')"
           echo "Installing Cyrius $CYRIUS_VERSION"
-          curl -sSf https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh | \
-            CYRIUS_VERSION="$CYRIUS_VERSION" sh
+          # Download, then run. In `curl … | sh` a failed download is an empty script, which
+          # succeeds, and the job stops later at a missing `cyrius`.
+          curl -sSf --retry 5 --retry-all-errors -o "$RUNNER_TEMP/install.sh" \
+            https://raw.githubusercontent.com/MacCracken/cyrius/main/scripts/install.sh
+          CYRIUS_VERSION="$CYRIUS_VERSION" sh "$RUNNER_TEMP/install.sh"
           echo "$HOME/.cyrius/bin" >> "$GITHUB_PATH"
 
       # ⭐ WHY THIS IS A SEPARATE JOB, NOT A STEP IN THE ONE ABOVE.
       # It must resolve into an EMPTY lib/. `cyrius deps` vendors additively — it
       # never prunes — so running the sandbox-off resolve after the default one
-      # leaves all 77 heavy modules sitting in lib/, and the build then links
+      # leaves kavach's heavy modules sitting in lib/, and the build then links
       # against modules the sandbox-off manifest never asked for. That is the
       # `lib sync --full` failure mode wearing a different hat, and it would make
       # this guard vacuous. A separate job gets its own checkout, hence its own
@@ -103,8 +140,8 @@ jobs:
       - name: Resolve dependencies (no default features)
         # Skips the optional `[deps.kavach]` entirely — no clone, no module copy,
         # no `dist/kavach.deps` sidecar. What lands in lib/ is EXACTLY the six
-        # leaves `[deps].stdlib` declares (+ their platform variants): 20 modules,
-        # no kavach / sigil / sandhi / sakshi / tls / thread_local / async.
+        # leaves `[deps].stdlib` declares (+ their platform variants and what those
+        # include): no kavach / sigil / sandhi / sakshi / tls / thread_local / async.
         run: cyrius deps --no-default-features
 
       - name: Build surface-only entry point

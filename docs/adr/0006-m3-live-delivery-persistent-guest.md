@@ -49,6 +49,9 @@ unchanged.
 
 > **Corrected by [ADR 0009](0009-confine-live-guests-and-survive-their-exit.md) (v1.1.2)**: the spawn this ADR chose
 > applied no confinement, and the SIGPIPE follow-on is closed by blocking the signal for the write, not ignoring it.
+>
+> **Closed by [ADR 0010](0010-let-a-host-refuse-to-wait-for-a-live-guest.md) (v1.2.0)**: the non-blocking follow-on, for
+> sends as well as reads.
 
 ## Alternatives considered
 
